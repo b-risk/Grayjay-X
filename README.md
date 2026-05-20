@@ -1,0 +1,2 @@
+> [!WARNING]
+> This plugin is not functional and unmaintained, X/Nitter provide advanced anti-scraping and anti-bot measures, however, this plugin could be used as the base or reference for a working plugin.
