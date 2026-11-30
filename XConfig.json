@@ -10,8 +10,8 @@
   "version": 18,
   "iconUrl": "./Imgs/XIcon.png",
   "id": "79493455-7ec6-4a7e-943d-95e022ef2fdc",
-  "scriptSignature": "",
-  "scriptPublicKey": "",
+  "scriptSignature": "MaNzGHTh8LSZ5NbEK0wGnnPCkH4vGtQiG7x9ys8UwriRrxPeKf4gvz5LJ/cCVmUoFYb/4BhHBIIQctIwd0fSaMHPGo4dpJTJ5qDQtMig9LB7t1MF2fMghoavGn3cKzTobKa6rEia8jGbZy3UDk9P33dy0n4HDy+Oz3u99kmuPlvRU6t4Hw+TISvYbqjlrQXLOqJFVTGodTE6OjSE5gyJUJg0MNW462lu92/EmDeCufcsuQS3B6bbyk9QWMIbkvJjBEd59tfLx4Q3O4cNZrGNJdLG4Hhtgc+4cKR9TK0iZXX8aAQNrcJz09gaxmjB/8rgfT6hxvpZT405RLTf8eClww==",
+  "scriptPublicKey": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtsCplGhweoSLXGMbb6mhluKigHqpvYJqjqYuG+VUlN2p0IxV18/LtZeD4v1YIsvD7i7FDOyturLAGQAoge1hNDVFWCNe18scU5XznuwXaF4vGBKeTQv1V4itob0kcqdmetuZopN0LvK/v0uyTHF5AP5FJQ16evddzotQScgd0z/FNR1pHvj+JuaN9LccONNoxbOwj5QHQF+aK5mtBNOc4yoKDbXOWhIcNiy7+4mwMCRCARACscsemhekAxhmKkSILHJ6gU1nFZbPOEp+BBH6DzjOMebf62zTB5ULJWYR5dWJaOrnfFZyLc9siYVib32LObA8pexYZHibqyr+z+tV5QIDAQAB",
   "captcha": {
     "userAgent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.200 Mobile Safari/537.36",
     "captchaUrl": null,
