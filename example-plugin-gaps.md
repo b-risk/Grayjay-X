@@ -34,3 +34,15 @@ The pass response sets the auth cookie (`<prefix>-anubis-auth-<suffix>`) on a 30
 ### 28. Comment Fields the Binder Actually Reads: `rating` (Not `likes`) and `date` in Seconds
 
 `PlatformComment`'s shim reads `obj.rating` (a `RatingLikes`) — a `likes` number in the constructor object is dropped and every comment shows 0 likes. `date` is read by `JSComment` as epoch **seconds** (`LocalDateTime.ofEpochSecond(it.toLong(), 0, UTC)`); passing milliseconds produces dates tens of thousands of years in the future. Match the Example plugin: `rating: new RatingLikes(n)`, `date: unixSeconds`.
+
+### 29. Nitter Date Titles Break `new Date()` — Normalize the Middle Dot
+
+Nitter renders dates as `<a title="Nov 29, 2026 · 7:15 PM UTC">6h</a>` (no `<time datetime>` child on current deployments). The middle dot makes `new Date(...)` return `Invalid Date`, so every tweet silently lost its real date (details fell back to "now", feed items had no `datetime` at all). Normalize: replace `·` with a space, then parse; and prefer a `time[datetime]` ISO attribute when a deployment has one.
+
+### 30. `Type.Feed` Has No `Posts` Member — Filter Mixed Pagers by `plugin_type`
+
+`Type.Feed` is `{Videos, Streams, Mixed, Live, Subscriptions, Shorts}`. A plugin filter written as `type === Type.Feed.Posts` compares against `undefined` and never fires (a `|| "POSTS"` string check is what actually runs). Field-sniffing mixed content (`c.images !== undefined`) is also wrong: the `PlatformPost` shim sets `images ?? []` unconditionally, so posts and videos are distinguishable reliably only by `plugin_type` ("PlatformPost" vs "PlatformVideo").
+
+### 31. t.co Links Must Not Be Claimed by Channel/Content Matchers
+
+`t.co` short links encode neither a channel nor a status; claiming them routes `getChannel("t.co/abc")` to a bogus profile fetch. Keep allowlists exact-host and only claim hosts the plugin can actually resolve.

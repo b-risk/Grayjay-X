@@ -21,6 +21,43 @@ var _instanceOrder = NITTER_INSTANCES.slice();
 var _anubisCookies = {};
 
 // =============================================================================
+// Model helpers
+// =============================================================================
+
+function makeId(value) {
+    return new PlatformID(PLATFORM, value, _config.id || "");
+}
+
+function makeAuthor(handle, name, avatarUrl) {
+    return new PlatformAuthorLink(
+        makeId(handle),
+        name || handle || "unknown",
+        baseUrl() + "/" + handle,
+        avatarUrl || ""
+    );
+}
+
+function makeChannel(handle, meta) {
+    return new PlatformChannel({
+        id:          makeId(handle),
+        name:        meta.name || handle,
+        thumbnail:   meta.avatarUrl || "",
+        banner:      meta.banner || "",
+        subscribers: meta.subscribers || 0,
+        description: meta.description || "",
+        url:         baseUrl() + "/" + handle,
+        links:       {}
+    });
+}
+
+function settingBool(name, defaultValue) {
+    var v = _settings[name];
+    if (v === true || v === "true") return true;
+    if (v === false || v === "false") return false;
+    return defaultValue;
+}
+
+// =============================================================================
 // URL helpers
 // =============================================================================
 
@@ -29,11 +66,15 @@ const RE_STATUS  = /^https?:\/\/(?:[^/]+)\/[A-Za-z0-9_]{1,15}\/status\/(\d+)/;
 const RESERVED_PATHS = { "search":1, "home":1, "explore":1, "settings":1, "i":1, "intent":1, "notifications":1, "messages":1, "compose":1, "hashtag":1, "login":1, "signup":1 };
 const LEGACY_INSTANCES = ["xcancel.com", "nitter.net", "nitter.poast.org", "nitter.space", "nitter.privacyredirect.com", "nitter.click", "nitterts.pages.dev", "shitter.thepixora.com", "lightbrd.com"];
 
+// Only X, the configured Nitter instances and legacy Nitter mirrors are ever
+// claimed. Exact host match, so spoofed suffixes (x.com.evil.com) never pass.
+// t.co is deliberately NOT claimed: a short link cannot be resolved to a
+// channel or a status from the URL alone.
 function isXDomain(url) {
     try {
         var parsed = new URL(url);
         var host = parsed.hostname.toLowerCase().replace(/^www\./, "");
-        if (host === "x.com" || host === "twitter.com" || host === "mobile.twitter.com" || host === "t.co") return true;
+        if (host === "x.com" || host === "twitter.com" || host === "mobile.twitter.com") return true;
         if (NITTER_INSTANCES.indexOf(host) >= 0) return true;
         if (LEGACY_INSTANCES.indexOf(host) >= 0) return true;
         return false;
@@ -66,7 +107,7 @@ function toNitterUrl(url) {
 }
 
 function extractUsername(url) {
-    var m = url.match(/^https?:\/\/[^/]+\/([A-Za-z0-9_]{1,15})(?:\/|$)/);
+    var m = url.match(/^https?:\/\/[^/]+\/([A-Za-z0-9_]{1,15})(?:[\/?]|$)/);
     return m ? m[1] : null;
 }
 
@@ -76,12 +117,29 @@ function extractTweetId(url) {
 }
 
 function parseUnixDate(str) {
+    if (!str) return null;
     try {
-        var d = new Date(str);
+        // Nitter titles use "Nov 29, 2026 · 7:15 PM UTC"; the middle dot breaks
+        // Date parsing, so normalize it away first.
+        var normalized = String(str).split("·").join(" ").trim();
+        var d = new Date(normalized);
         return isNaN(d.getTime()) ? null : Math.floor(d.getTime() / 1000);
     } catch(e) {
         return null;
     }
+}
+
+// A tweet's absolute date lives in the anchor title ("Nov 29, 2026 · 7:15 PM
+// UTC") or a <time datetime="ISO"> child; prefer the ISO form when present.
+function extractTweetDate(el) {
+    if (!el) return null;
+    var timeEl = el.querySelector(".tweet-date time") || el.querySelector("time");
+    if (timeEl) {
+        var iso = timeEl.getAttribute("datetime");
+        if (iso) return iso;
+    }
+    var anchor = el.querySelector(".tweet-date a");
+    return anchor ? (anchor.getAttribute("title") || "") : "";
 }
 
 // =============================================================================
@@ -202,6 +260,9 @@ function instanceOrder() {
 function isRateLimited(resp) {
     if (resp.code === 429) return true;
     if (!resp.body) return false;
+    // Only trust text markers on small bodies: a rate-limit page is tiny, and
+    // a timeline that merely contains a tweet saying "rate limit" is not one.
+    if (resp.body.length > 3000) return false;
     var lower = resp.body.toLowerCase();
     return lower.indexOf("rate limit") >= 0 ||
            lower.indexOf("temporarily banned") >= 0 ||
@@ -282,15 +343,13 @@ function mergeCookies(oldStr, list) {
     return out.join("; ");
 }
 
+// Pure-JS SHA-256 (ES5). Faster here than per-hash bridge calls into
+// utility.sha256String, and identical on desktop and Android.
 function sha256Hex(str) {
-    try {
-        if (typeof utility !== "undefined" && utility && utility.sha256String)
-            return utility.sha256String(str);
-    } catch (e) {}
     return jsSha256Hex(str);
 }
 
-// Pure-JS SHA-256 fallback for engines without utility.sha256String (desktop).
+// Pure-JS SHA-256 (ES5), identical on desktop and Android.
 function jsSha256Hex(ascii) {
     function rrot(v, n) { return (v >>> n) | (v << (32 - n)); }
     var K = [
@@ -595,43 +654,81 @@ function parseDurationText(str) {
 }
 
 // =============================================================================
-// Tweet statistics
+// Tweet element parsing
 // =============================================================================
 
-function extractLikesFromTweet(el) {
-    var likes = 0;
-    try {
-        var statEls = el.querySelectorAll(".tweet-stat");
-        for (var i = 0; i < statEls.length; i++) {
-            var container = statEls[i].querySelector(".icon-container");
-            if (container) {
-                var icon = container.querySelector(".icon-heart, .icon-favorite");
-                if (icon) {
-                    likes = parseStatNum(container.textContent.trim());
-                    break;
-                }
-            }
-        }
-    } catch(e) {}
-    return likes;
+function hasClass(el, cls) {
+    if (!el) return false;
+    var attr = el.getAttribute("class");
+    if (!attr) return false;
+    return (" " + attr + " ").indexOf(" " + cls + " ") >= 0;
 }
 
-function extractViewsFromTweet(el) {
-    var views = -1;
+function insideAnyClass(el, classes) {
+    var parent = el.parentElement;
+    while (parent) {
+        for (var i = 0; i < classes.length; i++) {
+            if (hasClass(parent, classes[i])) return true;
+        }
+        parent = parent.parentElement;
+    }
+    return false;
+}
+
+function extractStatFromTweet(el, iconSelector) {
     try {
         var statEls = el.querySelectorAll(".tweet-stat");
         for (var i = 0; i < statEls.length; i++) {
             var container = statEls[i].querySelector(".icon-container");
-            if (container) {
-                var icon = container.querySelector(".icon-views");
-                if (icon) {
-                    views = parseStatNum(container.textContent.trim());
-                    break;
-                }
+            if (container && container.querySelector(iconSelector)) {
+                return parseStatNum(container.textContent.trim());
             }
         }
     } catch(e) {}
-    return views;
+    return 0;
+}
+
+// Fields shared by every rendering of a tweet element (feed item, comment,
+// main tweet): author, text, date and the tweet's own URL.
+function parseTweetBase(el) {
+    var textEl = el.querySelector(".tweet-content");
+    var text = textEl ? textEl.textContent.trim() : "";
+
+    var handleEl = el.querySelector(".username");
+    var handle = handleEl ? handleEl.textContent.trim().replace("@", "") : "";
+    if (!handle) handle = el.getAttribute("data-username") || "";
+    handle = handle || "unknown";
+
+    var nameEl = el.querySelector(".fullname");
+    var name = nameEl ? nameEl.textContent.trim() : handle;
+
+    var avatarEl = el.querySelector(".tweet-avatar img") || el.querySelector("img.avatar");
+    var avatarUrl = avatarEl ? resolveUrl(avatarEl.getAttribute("src") || "") : "";
+
+    var dateStr = extractTweetDate(el) || "";
+    var ts = parseUnixDate(dateStr);
+
+    var tweetLink = el.querySelector(".tweet-link");
+    var dateLink = el.querySelector(".tweet-date a");
+    var href = tweetLink ? tweetLink.getAttribute("href") : (dateLink ? dateLink.getAttribute("href") : null);
+    var tweetUrl = null;
+    if (href) {
+        href = href.replace(/#m$/, "");
+        tweetUrl = href.indexOf("/") === 0 ? baseUrl() + href : href;
+    }
+
+    return {
+        el: el,
+        text: text,
+        handle: handle,
+        name: name,
+        avatarUrl: avatarUrl,
+        dateStr: dateStr,
+        datetime: ts || 0,
+        tweetUrl: tweetUrl,
+        likes: extractStatFromTweet(el, ".icon-heart, .icon-favorite"),
+        views: extractStatFromTweet(el, ".icon-views")
+    };
 }
 
 // =============================================================================
@@ -643,45 +740,13 @@ function extractTweetsFromDoc(doc, skipMain, onlyVideos) {
     var tweetEls = doc.querySelectorAll(".timeline-item");
     for (var i = 0; i < tweetEls.length; i++) {
         var el = tweetEls[i];
-        if (skipMain) {
-            var parent = el.parentElement;
-            while (parent) {
-                if (hasClass(parent, "main-tweet")) {
-                    break;
-                }
-                parent = parent.parentElement;
-            }
-            if (parent) continue;
-        }
+        if (skipMain && insideAnyClass(el, ["main-tweet"])) continue;
+
         var tweetBody = el.querySelector(".tweet-body");
         if (!tweetBody) continue;
 
-        var textEl = el.querySelector(".tweet-content");
-        var text = textEl ? textEl.textContent.trim() : "";
-        if (!text) continue;
-
-        var usernameEl = el.querySelector(".username");
-        var username = usernameEl ? usernameEl.textContent.trim().replace("@", "") : "";
-        if (!username) {
-            username = el.getAttribute("data-username") || "unknown";
-        }
-
-        var fullnameEl = el.querySelector(".fullname");
-        var fullname = fullnameEl ? fullnameEl.textContent.trim() : username;
-
-        var avatarEl = el.querySelector(".tweet-avatar img") || el.querySelector("img.avatar");
-        var avatarUrl = avatarEl ? resolveUrl(avatarEl.getAttribute("src") || "") : "";
-
-        var dateEl = el.querySelector(".tweet-date a") || el.querySelector("time");
-        var dateStr = "";
-        var link = "";
-        if (dateEl) {
-            dateStr = dateEl.getAttribute("title") || dateEl.getAttribute("datetime") || "";
-            link = dateEl.getAttribute("href") || "";
-        }
-        if (link && link.startsWith("/")) {
-            link = baseUrl() + link;
-        }
+        var b = parseTweetBase(el);
+        if (!b.text) continue;
 
         var thumbUrl = "";
         var hasVideo = false;
@@ -715,30 +780,23 @@ function extractTweetsFromDoc(doc, skipMain, onlyVideos) {
 
         if (onlyVideos && !hasVideo) continue;
 
-        var tweetId = extractTweetId(link) || link;
-        var views = extractViewsFromTweet(el);
-        var authorLink = new PlatformAuthorLink(
-            new PlatformID(PLATFORM, username, _config.id || ""),
-            fullname || username,
-            baseUrl() + "/" + username,
-            avatarUrl || ""
-        );
+        var tweetId = extractTweetId(b.tweetUrl || "") || b.tweetUrl || ("tweet_" + i);
+        var authorLink = makeAuthor(b.handle, b.name, b.avatarUrl);
 
         try {
-            var dt = parseUnixDate(dateStr);
             if (hasVideo) {
                 var item = {
-                    id:         new PlatformID(PLATFORM, tweetId, _config.id || ""),
-                    name:       text.substring(0, 100) || "Tweet",
+                    id:         makeId(tweetId),
+                    name:       b.text.substring(0, 100) || "Tweet",
                     thumbnails: new Thumbnails(thumbUrl ? [new Thumbnail(thumbUrl, 0, 0, 0)] : []),
                     author:     authorLink,
                     duration:   isLive ? -1 : 0,
-                    viewCount:  views > 0 ? views : 0,
-                    url:        link,
+                    viewCount:  b.views > 0 ? b.views : 0,
+                    url:        b.tweetUrl,
                     isLive:     isLive || false,
-                    shareUrl:   link
+                    shareUrl:   b.tweetUrl
                 };
-                if (dt) item.datetime = dt;
+                if (b.datetime) item.datetime = b.datetime;
                 items.push(new PlatformVideo(item));
             } else {
                 var imgs = [];
@@ -747,15 +805,15 @@ function extractTweetsFromDoc(doc, skipMain, onlyVideos) {
                     if (s) imgs.push(resolveUrl(s));
                 }
                 var postItem = {
-                    id:          new PlatformID(PLATFORM, tweetId, _config.id || ""),
-                    name:        text.substring(0, 100) || "Tweet",
+                    id:          makeId(tweetId),
+                    name:        b.text.substring(0, 100) || "Tweet",
                     author:      authorLink,
-                    url:         link,
+                    url:         b.tweetUrl,
                     images:      imgs,
                     thumbnails:  imgs.map(function(img) { return new Thumbnails([new Thumbnail(img, 0, 0, 0)]); }),
-                    description: text
+                    description: b.text
                 };
-                if (dt) postItem.datetime = dt;
+                if (b.datetime) postItem.datetime = b.datetime;
                 items.push(new PlatformPost(postItem));
             }
         } catch(e) {}
@@ -797,69 +855,31 @@ function extractProfileMetaFromDoc(doc) {
 // Comments
 // =============================================================================
 
-function hasClass(el, cls) {
-    if (!el) return false;
-    var attr = el.getAttribute("class");
-    if (!attr) return false;
-    return (" " + attr + " ").indexOf(" " + cls + " ") >= 0;
-}
-
+// Replies are the timeline items that are NOT inside the main tweet/thread
+// containers of a status page.
 function scrapeRepliesFromDoc(doc, contextUrl) {
     var comments = [];
     var tweetEls = doc.querySelectorAll(".timeline-item");
     for (var i = 0; i < tweetEls.length; i++) {
         var el = tweetEls[i];
-        var parent = el.parentElement;
-        while (parent) {
-            if (hasClass(parent, "main-tweet") || hasClass(parent, "main-thread") || hasClass(parent, "before-tweet")) {
-                break;
-            }
-            parent = parent.parentElement;
-        }
-        if (parent) continue;
+        if (insideAnyClass(el, ["main-tweet", "main-thread", "before-tweet"])) continue;
 
-        var textEl = el.querySelector(".tweet-content");
-        var text = textEl ? textEl.textContent.trim() : "";
-        if (!text) continue;
+        var b = parseTweetBase(el);
+        if (!b.text) continue;
 
-        var nameEl = el.querySelector(".fullname");
-        var handleEl = el.querySelector(".username");
-        var avEl = el.querySelector(".tweet-avatar img") || el.querySelector("img.avatar");
-        var dateEl = el.querySelector(".tweet-date a") || el.querySelector("time");
-        var handle = handleEl ? handleEl.textContent.trim().replace("@", "") : "unknown";
-        var name = nameEl ? nameEl.textContent.trim() : handle;
-        var avatar = avEl ? resolveUrl(avEl.getAttribute("src") || "") : "";
-        var ts = dateEl ? parseUnixDate(dateEl.getAttribute("title") || dateEl.getAttribute("datetime")) : 0;
-
-        var tweetLink = el.querySelector(".tweet-link");
-        var dateLink = el.querySelector(".tweet-date a");
-        var replyHref = tweetLink ? tweetLink.getAttribute("href") : (dateLink ? dateLink.getAttribute("href") : null);
-        var replyTweetUrl = null;
-        if (replyHref) {
-            replyHref = replyHref.replace(/#m$/, "");
-            replyTweetUrl = replyHref.startsWith("/") ? baseUrl() + replyHref : replyHref;
-        }
-
-        var likes = extractLikesFromTweet(el);
-        var commentId = replyHref ? extractTweetId(replyHref) : (handle + "_" + i);
+        var commentId = b.tweetUrl ? extractTweetId(b.tweetUrl) : null;
         comments.push(new PlatformComment({
-            id:         new PlatformID(PLATFORM, commentId || (handle + "_" + i), _config.id || ""),
+            id:         makeId(commentId || (b.handle + "_" + i)),
             contextUrl: contextUrl,
-            author:     new PlatformAuthorLink(
-                            new PlatformID(PLATFORM, handle, _config.id || ""),
-                            name,
-                            baseUrl() + "/" + handle,
-                            avatar || ""
-                        ),
-            message:    text,
-            rating:     new RatingLikes(likes),
-            likes:      likes,
-            date:       ts || 0,
+            author:     makeAuthor(b.handle, b.name, b.avatarUrl),
+            message:    b.text,
+            rating:     new RatingLikes(b.likes),
+            date:       b.datetime,
             // Unknown without fetching each reply's own page. Claiming a
             // nonzero count makes the app show a Replies button that opens an
             // empty page ("expected at least one reply" toast).
             replyCount: 0,
-            context:    replyTweetUrl ? { tweetUrl: replyTweetUrl } : {}
+            context:    b.tweetUrl ? { tweetUrl: b.tweetUrl } : {}
         }));
     }
     return comments;
@@ -890,8 +910,7 @@ function scrapeMainTweet(doc, html, url) {
     var avatarEl = mainTweet.querySelector(".tweet-avatar img") || mainTweet.querySelector("img.avatar");
     s.avatarUrl = avatarEl ? resolveUrl(avatarEl.getAttribute("src") || "") : "";
 
-    var dateEl = mainTweet.querySelector(".tweet-date a") || mainTweet.querySelector("time");
-    s.dateStr = dateEl ? (dateEl.getAttribute("title") || dateEl.getAttribute("datetime") || "") : "";
+    s.dateStr = extractTweetDate(mainTweet) || "";
 
     var durationEl = mainTweet.querySelector(".overlay-duration");
     s.duration = durationEl ? parseDurationText(durationEl.textContent) : 0;
@@ -944,55 +963,69 @@ function scrapeMainTweet(doc, html, url) {
         if (liveBadge) s.isLive = true;
     }
 
-    s.likes = extractLikesFromTweet(mainTweet);
-    s.views = extractViewsFromTweet(mainTweet);
+    s.likes = extractStatFromTweet(mainTweet, ".icon-heart, .icon-favorite");
+    s.views = extractStatFromTweet(mainTweet, ".icon-views");
     return s;
 }
 
-const IS_DESKTOP = bridge.buildPlatform === "desktop";
-const ARTICLES_ENABLED = false;
+// Detail-page HTML cache, shared between type detection (tweetHasVideo) and
+// loading, keyed by tweet id so x.com and nitter URLs of the same tweet hit
+// the same entry even if the preferred instance changed in between.
+var _detailHtmlCache = {};
+var DETAIL_CACHE_MAX = 30;
+
+function detailCacheKey(url) {
+    var id = extractTweetId(url);
+    return id ? "status:" + id : url;
+}
+
+function fetchDetailHtml(url) {
+    var key = detailCacheKey(url);
+    if (_detailHtmlCache[key]) return _detailHtmlCache[key];
+    var html = httpGetWithFallback(toNitterUrl(url));
+    if (html) {
+        var keys = Object.keys(_detailHtmlCache);
+        if (keys.length >= DETAIL_CACHE_MAX) delete _detailHtmlCache[keys[0]];
+        _detailHtmlCache[key] = html;
+    }
+    return html;
+}
+
+// True when a status page's main tweet contains a video. On any fetch or
+// parse failure it claims video, because getContentDetails falls back to a
+// post render only when the page confirms there is no video.
+function tweetHasVideo(url) {
+    var html = null;
+    try {
+        html = fetchDetailHtml(url);
+    } catch(e) {
+        return true;
+    }
+    if (!html) return true;
+    try {
+        var doc = parseHtml(html);
+        var mainTweet = doc.querySelector(".main-tweet .timeline-item") || doc.querySelector(".timeline-item");
+        if (mainTweet && mainTweet.querySelector("video")) return true;
+        var scoped = mainTweet ? mainTweet.querySelector("a.video-link, a[href*='video.twimg']") : null;
+        if (scoped) return true;
+        var mainDiv = doc.querySelector(".main-tweet");
+        if (mainDiv && mainDiv.querySelector("video")) return true;
+        return false;
+    } catch(e) {
+        return true;
+    }
+}
 
 function constructPostDetails(s, url, originalUrl) {
     var dt = parseUnixDate(s.dateStr) || Math.floor(Date.now() / 1000);
-    var base = {
-        id:       new PlatformID(PLATFORM, extractTweetId(url) || url, _config.id || ""),
-        name:     s.text.substring(0, 100) || "Tweet",
-        author:   new PlatformAuthorLink(
-                      new PlatformID(PLATFORM, s.username, _config.id || ""),
-                      s.fullname || s.username,
-                      baseUrl() + "/" + s.username,
-                      s.avatarUrl || ""
-                  ),
-        datetime: dt,
-        url:      originalUrl || url || "",
-        rating:   new RatingLikes(s.likes)
-    };
     var text = s.text || "";
-
-    if (ARTICLES_ENABLED) {
-        var segments = [];
-        if (s.imgs.length > 0) segments.push(new ArticleImagesSegment(s.imgs, ""));
-        if (text) segments.push(new ArticleTextSegment(text, 1));
-        return new PlatformArticleDetails({
-            id:         base.id,
-            name:       base.name,
-            author:     base.author,
-            datetime:   dt,
-            url:        base.url,
-            rating:     base.rating,
-            summary:    text.substring(0, 300) || "Tweet",
-            thumbnails: new Thumbnails(s.imgs.length > 0 ? [new Thumbnail(s.imgs[0], 0)] : []),
-            segments:   segments
-        });
-    }
-
     return new PlatformPostDetails({
-        id:          base.id,
-        name:        base.name,
-        author:      base.author,
+        id:          makeId(extractTweetId(url) || url),
+        name:        s.text.substring(0, 100) || "Tweet",
+        author:      makeAuthor(s.username, s.fullname, s.avatarUrl),
         datetime:    dt,
-        url:         base.url,
-        rating:      base.rating,
+        url:         originalUrl || url || "",
+        rating:      new RatingLikes(s.likes),
         description: text,
         images:      s.imgs,
         thumbnails:  s.imgs.map(function(img) { return new Thumbnails([new Thumbnail(img, 0)]); }),
@@ -1001,18 +1034,18 @@ function constructPostDetails(s, url, originalUrl) {
     });
 }
 
-function buildVideoDetails(url, originalUrl) {
-    var html = _detailHtmlCache[url] || httpGetWithFallback(url);
+function buildVideoDetails(originalUrl) {
+    var html = fetchDetailHtml(originalUrl);
     if (!html) throw new ScriptException("Tweet not found: " + originalUrl);
     var doc = parseHtml(html);
-    var s = scrapeMainTweet(doc, html, url);
+    var s = scrapeMainTweet(doc, html, originalUrl);
 
     if (!s.thumbUrl) {
         var ogImg = doc.querySelector('meta[property="og:image"]');
         if (ogImg) s.thumbUrl = ogImg.getAttribute("content") || "";
     }
 
-    var tweetId = extractTweetId(url) || url;
+    var tweetId = extractTweetId(originalUrl) || originalUrl;
     var datetime = parseUnixDate(s.dateStr) || Math.floor(Date.now() / 1000);
 
     var sources = [];
@@ -1029,20 +1062,15 @@ function buildVideoDetails(url, originalUrl) {
         }
     }
 
-    if (sources.length === 0) return constructPostDetails(s, url, originalUrl);
+    if (sources.length === 0) return constructPostDetails(s, originalUrl, originalUrl);
 
     return new PlatformVideoDetails({
-        id:         new PlatformID(PLATFORM, tweetId, _config.id || ""),
+        id:         makeId(tweetId),
         name:       s.text.substring(0, 100) || "Tweet",
         thumbnails: new Thumbnails(s.thumbUrl ? [new Thumbnail(s.thumbUrl, 0)] : []),
-        author:     new PlatformAuthorLink(
-                        new PlatformID(PLATFORM, s.username, _config.id || ""),
-                        s.fullname || s.username,
-                        baseUrl() + "/" + s.username,
-                        s.avatarUrl || ""
-                    ),
-        url:        originalUrl || url || "",
-        shareUrl:   originalUrl || url || "",
+        author:     makeAuthor(s.username, s.fullname, s.avatarUrl),
+        url:        originalUrl || "",
+        shareUrl:   originalUrl || "",
         datetime:   datetime,
         viewCount:  s.views > 0 ? s.views : 0,
         duration:   s.isLive ? -1 : (s.duration || 0),
@@ -1054,12 +1082,12 @@ function buildVideoDetails(url, originalUrl) {
     });
 }
 
-function buildPostDetails(url, originalUrl) {
-    var html = httpGetWithFallback(url);
+function buildPostDetails(originalUrl) {
+    var html = fetchDetailHtml(originalUrl);
     if (!html) throw new ScriptException("Post not found: " + originalUrl);
     var doc = parseHtml(html);
-    var s = scrapeMainTweet(doc, html, url);
-    return constructPostDetails(s, url, originalUrl);
+    var s = scrapeMainTweet(doc, html, originalUrl);
+    return constructPostDetails(s, originalUrl, originalUrl);
 }
 
 // =============================================================================
@@ -1085,9 +1113,9 @@ source.getSearchCapabilities = function() {
 source.searchSuggestions = function(query) { return []; };
 
 source.search = function(query, type, order, filters, continuationToken) {
-    var videosOnly = _settings.searchVideosOnly === true || _settings.searchVideosOnly === "true";
-    var url = "/search?f=tweets&q=" + encodeURIComponent(query);
-    var html = httpGetWithFallback(url);
+    var videosOnly = settingBool("searchVideosOnly", false);
+    var html = httpGetWithFallback("/search?f=tweets&q=" + encodeURIComponent(query));
+    if (!html) return new VideoPager([], false, {});
     var doc = parseHtml(html);
     return new VideoPager(extractTweetsFromDoc(doc, false, videosOnly), false, {});
 };
@@ -1114,15 +1142,10 @@ source.searchChannels = function(query, continuationToken) {
             var name = nameEl ? nameEl.textContent.trim() : handle;
             var avatar = avEl ? resolveUrl(avEl.getAttribute("src") || "") : "";
             var bio = bioEl ? bioEl.textContent.trim() : "";
-            results.push(new PlatformChannel({
-                id:          new PlatformID(PLATFORM, handle, _config.id || ""),
-                name:        name,
-                thumbnail:   avatar,
-                banner:      "",
-                subscribers: 0,
-                description: bio,
-                url:         baseUrl() + "/" + handle,
-                links:       {}
+            results.push(makeChannel(handle, {
+                name: name,
+                avatarUrl: avatar,
+                description: bio
             }));
         }
     }
@@ -1133,16 +1156,7 @@ source.searchChannels = function(query, continuationToken) {
             if (pHtml) {
                 var pMeta = extractProfileMetaFromDoc(parseHtml(pHtml));
                 if (pMeta.name) {
-                    results.push(new PlatformChannel({
-                        id:          new PlatformID(PLATFORM, trimmed, _config.id || ""),
-                        name:        pMeta.name,
-                        thumbnail:   pMeta.avatarUrl || "",
-                        banner:      pMeta.banner || "",
-                        subscribers: pMeta.subscribers || 0,
-                        description: pMeta.description || "",
-                        url:         baseUrl() + "/" + trimmed,
-                        links:       {}
-                    }));
+                    results.push(makeChannel(trimmed, pMeta));
                 }
             }
         }
@@ -1173,23 +1187,14 @@ source.getChannel = function(url) {
     if (!html) throw new ScriptException("User not found: " + username);
     var doc = parseHtml(html);
     var meta = extractProfileMetaFromDoc(doc);
-    return new PlatformChannel({
-        id:          new PlatformID(PLATFORM, username, _config.id || ""),
-        name:        meta.name || username,
-        thumbnail:   meta.avatarUrl || "",
-        banner:      meta.banner || "",
-        subscribers: meta.subscribers || 0,
-        description: meta.description || "",
-        url:         baseUrl() + "/" + username,
-        links:       {}
-    });
+    return makeChannel(username, meta);
 };
 
 source.getChannelContents = function(url, type, order, filters, continuationToken) {
     var username = extractUsername(url);
     if (!username) throw new ScriptException("Cannot extract username from: " + url);
     var results = [];
-    var mediaOnly = _settings.mediaOnly !== false && _settings.mediaOnly !== "false";
+    var mediaOnly = settingBool("mediaOnly", true);
     var gotResults = false;
     if (mediaOnly) {
         var html = httpGetWithFallback("/" + username + "/media");
@@ -1207,9 +1212,9 @@ source.getChannelContents = function(url, type, order, filters, continuationToke
         }
     }
     if (type === Type.Feed.Videos) {
-        results = results.filter(function(c) { return c && c.duration !== undefined; });
-    } else if (type === Type.Feed.Posts || type === "POSTS") {
-        results = results.filter(function(c) { return c && c.images !== undefined; });
+        results = results.filter(function(c) { return c && c.plugin_type === "PlatformVideo"; });
+    } else if (type === "POSTS") {
+        results = results.filter(function(c) { return c && c.plugin_type === "PlatformPost"; });
     }
     return new ContentPager(results, false, {});
 };
@@ -1221,7 +1226,7 @@ source.getChannelPosts = function(url) {
     if (!html) return new ContentPager([], false, {});
     var doc = parseHtml(html);
     var all = extractTweetsFromDoc(doc, false, false);
-    var posts = all.filter(function(c) { return c && c.images !== undefined; });
+    var posts = all.filter(function(c) { return c && c.plugin_type === "PlatformPost"; });
     return new ContentPager(posts, false, {});
 };
 
@@ -1229,44 +1234,12 @@ source.getShorts = function() {
     return new ContentPager([], false, {});
 };
 
-var _detailHtmlCache = {};
-
-function fetchDetailHtml(url) {
-    var nUrl = toNitterUrl(url);
-    if (_detailHtmlCache[nUrl]) return _detailHtmlCache[nUrl];
-    var html = httpGetWithFallback(nUrl);
-    if (html) _detailHtmlCache[nUrl] = html;
-    return html;
-}
-
-function tweetHasVideo(url) {
-    var html = null;
-    try {
-        html = fetchDetailHtml(url);
-    } catch(e) {
-        return true;
-    }
-    if (!html) return true;
-    try {
-        var doc = parseHtml(html);
-        var mainTweet = doc.querySelector(".main-tweet .timeline-item") || doc.querySelector(".timeline-item");
-        if (mainTweet && mainTweet.querySelector("video")) return true;
-        var scoped = mainTweet ? mainTweet.querySelector("a.video-link, a[href*='video.twimg']") : null;
-        if (scoped) return true;
-        var mainDiv = doc.querySelector(".main-tweet");
-        if (mainDiv && mainDiv.querySelector("video")) return true;
-        return false;
-    } catch(e) {
-        return true;
-    }
-}
-
 source.isContentDetailsUrl = function(url) {
     return isXDomain(url) && RE_STATUS.test(url);
 };
 
 source.getContentDetails = function(url) {
-    return buildVideoDetails(toNitterUrl(url), url);
+    return buildVideoDetails(url);
 };
 
 source.isPostUrl = function(url) {
@@ -1280,7 +1253,7 @@ source.isVideoDetailsUrl = function(url) {
 };
 
 source.getPostDetails = function(url) {
-    return buildPostDetails(toNitterUrl(url), url);
+    return buildPostDetails(url);
 };
 
 source.getChannelVideos = function(url, type, order, filters, continuationToken) {
@@ -1288,7 +1261,7 @@ source.getChannelVideos = function(url, type, order, filters, continuationToken)
 };
 
 source.getPost = function(url) {
-    return buildPostDetails(toNitterUrl(url), url);
+    return buildPostDetails(url);
 };
 
 source.getComments = function(url, continuationToken) {

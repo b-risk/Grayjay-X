@@ -7,7 +7,7 @@
   "sourceUrl": "https://raw.githubusercontent.com/b-risk/Grayjay-X/refs/heads/main/XConfig.json",
   "scriptUrl": "./XScript.js",
   "repositoryUrl": "https://github.com/b-risk/Grayjay-X",
-  "version": 17,
+  "version": 18,
   "iconUrl": "./Imgs/XIcon.png",
   "id": "79493455-7ec6-4a7e-943d-95e022ef2fdc",
   "scriptSignature": "",
@@ -31,8 +31,7 @@
   },
   "packages": [
     "Http",
-    "DOMParser",
-    "Utilities"
+    "DOMParser"
   ],
   "allowEval": false,
   "allowUrls": [
