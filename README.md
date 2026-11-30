@@ -1,6 +1,3 @@
-> [!NOTE]
-> This plugin serves X/Twitter content through public Nitter mirrors. The plugin ranks the mirrors by how open they are, falls back across them automatically and solves Anubis bot challenges on its own, but when every mirror is rate-limited or blocked at once, some requests can still fail. You can pick a preferred instance in the plugin settings.
-
 ### Grayjay X
 This plugin adds support for X (Twitter), allowing you to use it in Grayjay.
 
@@ -29,9 +26,6 @@ grayjay://plugin/https://raw.githubusercontent.com/b-risk/Grayjay-X/refs/heads/m
 ### Contributions
 Contributions are welcome, feel free to submit pull requests if you think you can improve something or fix a bug.
 
-### Credits
-Special thanks to the Nitter project and the public instance maintainers.
-
 ### Signing
 ```bash
 # Generate keypair
@@ -43,3 +37,6 @@ export SIGNING_PRIVATE_KEY="$(base64 -w 0 ./Signatures/private-key.pem)"
 # Run the sign script:
 sh ./sign-script.sh ./XScript.js ./XConfig.json
 ```
+
+## AI Disclosure
+For full transparency, LLM assisted tools were used in the creation of this project.
